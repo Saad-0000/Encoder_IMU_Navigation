@@ -84,7 +84,41 @@ def _launch_gz_sim(context, *args, **kwargs):
     return [gz_sim]
 
 
+def _sanitize_snap_env() -> None:
+    """Remove Snap-injected GTK/locale env vars that break `gz sim gui` on Ubuntu 24.04.
+
+    When launched from a Snap-packaged IDE/terminal (e.g. VS Code), variables like
+    `GTK_PATH=/snap/code/...` pull Snap's core20 `libpthread.so.0` into Gazebo GUI,
+    causing an immediate symbol lookup error (`__libc_pthread_init`) that kills both
+    the GUI and server.
+    """
+    snap_polluted_keys = (
+        "GTK_PATH",
+        "GTK_EXE_PREFIX",
+        "GTK_IM_MODULE_FILE",
+        "GDK_PIXBUF_MODULE_FILE",
+        "GDK_PIXBUF_MODULEDIR",
+        "GIO_MODULE_DIR",
+        "GSETTINGS_SCHEMA_DIR",
+        "LOCPATH",
+    )
+    for key in snap_polluted_keys:
+        val = os.environ.get(key, "")
+        if "/snap/" in val:
+            os.environ.pop(key, None)
+
+    for key in list(os.environ.keys()):
+        if key == "SNAP" or key.startswith("SNAP_"):
+            os.environ.pop(key, None)
+
+    for key in ("XDG_DATA_DIRS", "XDG_CONFIG_DIRS"):
+        orig_key = f"{key}_VSCODE_SNAP_ORIG"
+        if orig_key in os.environ:
+            os.environ[key] = os.environ[orig_key]
+
+
 def generate_launch_description():
+    _sanitize_snap_env()
     pkg_clearpath_gz = get_package_share_directory("clearpath_gz")
     packages_paths = [
         os.path.join(p, "share")

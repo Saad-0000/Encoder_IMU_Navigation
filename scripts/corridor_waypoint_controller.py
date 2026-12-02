@@ -404,8 +404,13 @@ class CorridorWaypointController(Node):
         return sign * mag
 
     def _publish_cmd(self, vx: float, wz: float) -> None:
-        vx_clamped = 0.0 if self.finished else max(self.min_v, min(self.max_v, float(vx)))
-        wz_clamped = 0.0 if self.finished else self._clamp_angular(float(wz))
+        if self.finished:
+            vx_clamped = 0.0
+            wz_clamped = 0.0
+        else:
+            vx_val = float(vx)
+            vx_clamped = 0.0 if abs(vx_val) < 1e-6 else max(self.min_v, min(self.max_v, vx_val))
+            wz_clamped = self._clamp_angular(float(wz))
 
         if self.use_stamped:
             msg = TwistStamped()
@@ -430,6 +435,58 @@ class CorridorWaypointController(Node):
         last = self.waypoints[-1]
         return last.x, last.y
 
+    def _advance_waypoint(self) -> None:
+        """Advance current_idx monotonically using proximity or along-track progress.
+
+        Prevents the controller from getting stuck on a skipped U-turn waypoint and
+        circling back when lookahead cuts slightly inside a tight arc.
+        """
+        last_idx = len(self.waypoints) - 1
+        while self.current_idx < last_idx:
+            curr = self.waypoints[self.current_idx]
+            dist_curr = math.hypot(curr.x - self.x, curr.y - self.y)
+            if dist_curr <= self.goal_tol:
+                self.get_logger().info(
+                    f"Reached wp_id={curr.wp_id} at ({curr.x:.2f}, {curr.y:.2f}); advancing."
+                )
+                self.current_idx += 1
+                continue
+
+            # Check if robot has passed `curr` along the segment curr -> nxt
+            nxt = self.waypoints[self.current_idx + 1]
+            seg_x = nxt.x - curr.x
+            seg_y = nxt.y - curr.y
+            seg_len_sq = seg_x * seg_x + seg_y * seg_y
+            dist_nxt = math.hypot(nxt.x - self.x, nxt.y - self.y)
+            if seg_len_sq > 1e-9:
+                proj = ((self.x - curr.x) * seg_x + (self.y - curr.y) * seg_y) / seg_len_sq
+                if proj >= 1.0 and dist_nxt <= max(self.goal_tol * 2.5, 1.5):
+                    self.get_logger().info(
+                        f"Passed wp_id={curr.wp_id} along track; advancing to wp_id={nxt.wp_id}."
+                    )
+                    self.current_idx += 1
+                    continue
+
+            # Within a short forward window, advance if a subsequent waypoint is clearly closer
+            window_end = min(last_idx, self.current_idx + 4)
+            best_idx = self.current_idx
+            best_dist = dist_curr
+            for j in range(self.current_idx + 1, window_end):
+                cand = self.waypoints[j]
+                d_cand = math.hypot(cand.x - self.x, cand.y - self.y)
+                if d_cand < best_dist and d_cand <= max(self.goal_tol * 2.0, 1.2):
+                    best_dist = d_cand
+                    best_idx = j
+            if best_idx > self.current_idx:
+                self.get_logger().info(
+                    f"Advancing from wp_id={curr.wp_id} to closer ahead "
+                    f"wp_id={self.waypoints[best_idx].wp_id} (d={best_dist:.2f} m)."
+                )
+                self.current_idx = best_idx
+                continue
+
+            break
+
     def _control_step(self) -> None:
         if not self._update_active_pose():
             return
@@ -438,17 +495,11 @@ class CorridorWaypointController(Node):
             self._publish_cmd(0.0, 0.0)
             return
 
+        self._advance_waypoint()
+
         target_wp = self.waypoints[self.current_idx]
         dist_to_current = math.hypot(target_wp.x - self.x, target_wp.y - self.y)
         is_last_wp = self.current_idx == len(self.waypoints) - 1
-
-        if not is_last_wp and dist_to_current <= self.goal_tol:
-            self.get_logger().info(
-                f"Reached wp_id={target_wp.wp_id} at ({target_wp.x:.2f}, {target_wp.y:.2f}); advancing."
-            )
-            self.current_idx += 1
-            target_wp = self.waypoints[self.current_idx]
-            is_last_wp = self.current_idx == len(self.waypoints) - 1
 
         if is_last_wp:
             dist_final = math.hypot(target_wp.x - self.x, target_wp.y - self.y)

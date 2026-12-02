@@ -165,12 +165,12 @@ def _append_parsed_message(
 
     elif topic == TOPIC_ODOM:
         tw = msg.twist.twist
-        streams[TOPIC_ODOM].append((t_sec, float(tw.linear.x), float(tw.angular.z)))
+        streams[TOPIC_ODOM].append((t_sec, float(tw.linear.x), float(tw.angular.z), t_ns * 1e-9))
 
     elif topic == TOPIC_CMD:
         # Handle both TwistStamped (msg.twist) and Twist
         tw = msg.twist if hasattr(msg, "twist") else msg
-        streams[TOPIC_CMD].append((t_sec, float(tw.linear.x), float(tw.angular.z)))
+        streams[TOPIC_CMD].append((t_sec, float(tw.linear.x), float(tw.angular.z), t_ns * 1e-9))
 
 
 def read_mcap_streams(bag_dir: Path, gt_pose_index: int = 5) -> dict[str, list[tuple]]:
@@ -244,9 +244,20 @@ def synchronize_streams(
     gt_yaw_unwrapped = np.interp(t_abs, gt[:, 0], np.unwrap(gt[:, 3]))
     gt_yaw = wrap_angle(gt_yaw_unwrapped)
 
+    # Align cmd_vel timestamps if controller used wall-clock time instead of Gazebo sim time
+    cmd_t = cmd[:, 0]
+    if cmd_t[-1] < t_start or cmd_t[0] > t_end:
+        if odom.shape[1] >= 4 and cmd.shape[1] >= 4:
+            odom_by_bag = odom[np.argsort(odom[:, 3])]
+            cmd_t = np.interp(cmd[:, 3], odom_by_bag[:, 3], odom_by_bag[:, 0])
+            print(
+                f"[Info] Aligned wall-clock cmd_vel stamps to sim time via bag receive timestamps "
+                f"(cmd_t=[{cmd_t[0]:.2f}, {cmd_t[-1]:.2f}] s)."
+            )
+
     # Zero-order hold for commanded velocities
-    cmd_vx = _interp_zoh(cmd[:, 0], cmd[:, 1], t_abs)
-    cmd_wz = _interp_zoh(cmd[:, 0], cmd[:, 2], t_abs)
+    cmd_vx = _interp_zoh(cmd_t, cmd[:, 1], t_abs)
+    cmd_wz = _interp_zoh(cmd_t, cmd[:, 2], t_abs)
 
     # Differentiate world GT pose and rotate by -gt_yaw into body frame
     vx_world = np.gradient(gt_x, dt)

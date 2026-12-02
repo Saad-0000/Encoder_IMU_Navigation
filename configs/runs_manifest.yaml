@@ -44,6 +44,9 @@ runs:
     split: "train"
     traction_regime: "high"
     mu: 0.90
+    wheel_slip:
+      slip_compliance_longitudinal: 1.0
+      slip_compliance_lateral: 1.0
     speed_profile: "slow"
     world_file: "worlds/orchard_mu090.sdf"
     waypoint_csv: "orchard_loop_waypoints.csv"
@@ -52,7 +55,7 @@ runs:
       max_linear_vel: 0.30
       min_angular_vel: 0.0
       max_angular_vel: 0.50
-      lookahead_dist: 1.5
+      lookahead_dist: 1.0
       kp_heading: 1.4
       drift_threshold: -1.0
 
@@ -60,6 +63,9 @@ runs:
     split: "train"
     traction_regime: "high"
     mu: 0.90
+    wheel_slip:
+      slip_compliance_longitudinal: 1.0
+      slip_compliance_lateral: 1.0
     speed_profile: "med"
     world_file: "worlds/orchard_mu090.sdf"
     waypoint_csv: "orchard_loop_waypoints.csv"
@@ -68,7 +74,7 @@ runs:
       max_linear_vel: 0.55
       min_angular_vel: 0.0
       max_angular_vel: 0.75
-      lookahead_dist: 1.8
+      lookahead_dist: 1.1
       kp_heading: 1.6
       drift_threshold: -1.0
 
@@ -76,6 +82,9 @@ runs:
     split: "test"
     traction_regime: "high"
     mu: 0.90
+    wheel_slip:
+      slip_compliance_longitudinal: 1.0
+      slip_compliance_lateral: 1.0
     speed_profile: "fast"
     world_file: "worlds/orchard_mu090.sdf"
     waypoint_csv: "orchard_loop_waypoints.csv"
@@ -84,7 +93,7 @@ runs:
       max_linear_vel: 0.80
       min_angular_vel: 0.0
       max_angular_vel: 0.95
-      lookahead_dist: 2.0
+      lookahead_dist: 1.2
       kp_heading: 1.8
       drift_threshold: -1.0
 
@@ -93,6 +102,9 @@ runs:
     split: "train"
     traction_regime: "med"
     mu: 0.45
+    wheel_slip:
+      slip_compliance_longitudinal: 2.5
+      slip_compliance_lateral: 1.5
     speed_profile: "slow"
     world_file: "worlds/orchard_mu045.sdf"
     waypoint_csv: "orchard_loop_waypoints.csv"
@@ -101,7 +113,7 @@ runs:
       max_linear_vel: 0.30
       min_angular_vel: 0.0
       max_angular_vel: 0.50
-      lookahead_dist: 1.5
+      lookahead_dist: 1.0
       kp_heading: 1.4
       drift_threshold: -1.0
 
@@ -109,6 +121,9 @@ runs:
     split: "val"
     traction_regime: "med"
     mu: 0.45
+    wheel_slip:
+      slip_compliance_longitudinal: 2.5
+      slip_compliance_lateral: 1.5
     speed_profile: "med"
     world_file: "worlds/orchard_mu045.sdf"
     waypoint_csv: "orchard_loop_waypoints.csv"
@@ -117,7 +132,7 @@ runs:
       max_linear_vel: 0.55
       min_angular_vel: 0.0
       max_angular_vel: 0.75
-      lookahead_dist: 1.8
+      lookahead_dist: 1.1
       kp_heading: 1.6
       drift_threshold: -1.0
 
@@ -125,6 +140,9 @@ runs:
     split: "test"
     traction_regime: "med"
     mu: 0.45
+    wheel_slip:
+      slip_compliance_longitudinal: 2.5
+      slip_compliance_lateral: 1.5
     speed_profile: "fast"
     world_file: "worlds/orchard_mu045.sdf"
     waypoint_csv: "orchard_loop_waypoints.csv"
@@ -133,7 +151,7 @@ runs:
       max_linear_vel: 0.80
       min_angular_vel: 0.0
       max_angular_vel: 0.95
-      lookahead_dist: 2.0
+      lookahead_dist: 1.2
       kp_heading: 1.8
       drift_threshold: -1.0
 
@@ -142,6 +160,9 @@ runs:
     split: "train"
     traction_regime: "low"
     mu: 0.25
+    wheel_slip:
+      slip_compliance_longitudinal: 3.2
+      slip_compliance_lateral: 1.8
     speed_profile: "slow"
     world_file: "worlds/orchard_mu025.sdf"
     waypoint_csv: "orchard_loop_waypoints.csv"
@@ -150,7 +171,7 @@ runs:
       max_linear_vel: 0.30
       min_angular_vel: 0.0
       max_angular_vel: 0.50
-      lookahead_dist: 1.5
+      lookahead_dist: 1.0
       kp_heading: 1.4
       drift_threshold: -1.0
 
@@ -158,6 +179,9 @@ runs:
     split: "val"
     traction_regime: "low"
     mu: 0.25
+    wheel_slip:
+      slip_compliance_longitudinal: 3.2
+      slip_compliance_lateral: 1.8
     speed_profile: "med"
     world_file: "worlds/orchard_mu025.sdf"
     waypoint_csv: "orchard_loop_waypoints.csv"
@@ -166,7 +190,7 @@ runs:
       max_linear_vel: 0.55
       min_angular_vel: 0.0
       max_angular_vel: 0.75
-      lookahead_dist: 1.8
+      lookahead_dist: 1.1
       kp_heading: 1.6
       drift_threshold: -1.0
 
@@ -174,6 +198,9 @@ runs:
     split: "test"
     traction_regime: "low"
     mu: 0.25
+    wheel_slip:
+      slip_compliance_longitudinal: 3.2
+      slip_compliance_lateral: 1.8
     speed_profile: "fast"
     world_file: "worlds/orchard_mu025.sdf"
     waypoint_csv: "orchard_loop_waypoints.csv"
@@ -182,6 +209,6 @@ runs:
       max_linear_vel: 0.80
       min_angular_vel: 0.0
       max_angular_vel: 0.95
-      lookahead_dist: 2.0
+      lookahead_dist: 1.2
       kp_heading: 1.8
       drift_threshold: -1.0

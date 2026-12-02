@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import shlex
 import signal
@@ -93,6 +94,7 @@ def build_commands(
         sys.executable, str(controller_script),
         "--drift-threshold", f"{drift_threshold:.3f}",
         "--ros-args",
+        "-p", "use_sim_time:=true",
         "-p", f"csv_path:={waypoint_csv}",
         "-p", f"origin_x:={origin_x}",
         "-p", f"origin_y:={origin_y}",
@@ -159,12 +161,104 @@ def terminate_process(proc: subprocess.Popen | None, name: str, timeout: float =
             proc.kill()
 
 
+def _clean_subprocess_env() -> dict[str, str]:
+    """Return a copy of os.environ stripped of Snap-injected GTK/locale vars.
+
+    Snap-packaged terminals (e.g. VS Code) export `GTK_PATH=/snap/...` etc., which
+    causes `gz sim gui` (and Qt/GTK matplotlib backends) to load incompatible
+    core20 `libpthread.so.0` and crash immediately.
+    """
+    env = os.environ.copy()
+    snap_polluted_keys = (
+        "GTK_PATH",
+        "GTK_EXE_PREFIX",
+        "GTK_IM_MODULE_FILE",
+        "GDK_PIXBUF_MODULE_FILE",
+        "GDK_PIXBUF_MODULEDIR",
+        "GIO_MODULE_DIR",
+        "GSETTINGS_SCHEMA_DIR",
+        "LOCPATH",
+    )
+    for key in snap_polluted_keys:
+        if "/snap/" in env.get(key, ""):
+            env.pop(key, None)
+    for key in list(env.keys()):
+        if key == "SNAP" or key.startswith("SNAP_"):
+            env.pop(key, None)
+    for key in ("XDG_DATA_DIRS", "XDG_CONFIG_DIRS"):
+        orig_key = f"{key}_VSCODE_SNAP_ORIG"
+        if orig_key in env:
+            env[key] = env[orig_key]
+    return env
+
+
+WHEEL_LINKS = (
+    "front_left_wheel_link",
+    "front_right_wheel_link",
+    "rear_left_wheel_link",
+    "rear_right_wheel_link",
+)
+
+
+def apply_wheel_slip(
+    run_cfg: dict[str, Any],
+    env: dict[str, str],
+    world_name: str = "orchard",
+    robot_model: str = "a200_0000/robot",
+    retries: int = 5,
+) -> None:
+    """Apply per-regime wheel slip compliance via Gazebo's WheelSlip service."""
+    ws_cfg = run_cfg.get("wheel_slip")
+    if not ws_cfg:
+        return
+    slip_long = float(ws_cfg.get("slip_compliance_longitudinal", 1.0))
+    slip_lat = float(ws_cfg.get("slip_compliance_lateral", 1.0))
+    service = f"/world/{world_name}/wheel_slip/blocking"
+    print(
+        f"[WheelSlip] Setting compliance on 4 wheels: "
+        f"longitudinal={slip_long:.2f}, lateral={slip_lat:.2f} via {service}..."
+    )
+    for link in WHEEL_LINKS:
+        req = (
+            f'entity: {{name: "{robot_model}::{link}", type: LINK}} '
+            f"slip_compliance_lateral: {slip_lat} "
+            f"slip_compliance_longitudinal: {slip_long}"
+        )
+        ok = False
+        last_err = ""
+        for attempt in range(1, retries + 1):
+            res = subprocess.run(
+                [
+                    "gz", "service", "-s", service,
+                    "--reqtype", "gz.msgs.WheelSlipParametersCmd",
+                    "--reptype", "gz.msgs.Boolean",
+                    "--timeout", "3000",
+                    "--req", req,
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode == 0 and "true" in res.stdout.lower():
+                ok = True
+                break
+            last_err = (res.stdout + " " + res.stderr).strip()
+            time.sleep(1.0)
+        if not ok:
+            raise RuntimeError(
+                f"Failed to set wheel slip on '{link}' after {retries} attempts: {last_err}"
+            )
+    print("[WheelSlip] Applied successfully to all 4 wheels.")
+
+
 def launch_experiment(
     commands: dict[str, list[str]],
+    run_cfg: dict[str, Any],
     sim_wait: float,
     bridge_wait: float,
 ) -> None:
-    """Launch simulation, bridge, bag recorder, and controller sequentially."""
+    """Launch simulation, apply wheel slip, start bridge, bag recorder, and controller."""
+    env = _clean_subprocess_env()
     procs: dict[str, subprocess.Popen | None] = {
         "simulation": None,
         "bridge": None,
@@ -173,19 +267,21 @@ def launch_experiment(
     }
     try:
         print(f"[Launch] Starting Gazebo simulation (waiting {sim_wait:.1f}s)...")
-        procs["simulation"] = subprocess.Popen(commands["simulation"])
+        procs["simulation"] = subprocess.Popen(commands["simulation"], env=env)
         time.sleep(sim_wait)
 
+        apply_wheel_slip(run_cfg, env=env)
+
         print(f"[Launch] Starting ros_gz_bridge (waiting {bridge_wait:.1f}s)...")
-        procs["bridge"] = subprocess.Popen(commands["bridge"])
+        procs["bridge"] = subprocess.Popen(commands["bridge"], env=env)
         time.sleep(bridge_wait)
 
         print("[Launch] Starting MCAP bag recorder...")
-        procs["bag_record"] = subprocess.Popen(commands["bag_record"])
+        procs["bag_record"] = subprocess.Popen(commands["bag_record"], env=env)
         time.sleep(2.0)
 
         print("[Launch] Starting corridor waypoint controller (Ctrl+C when loop completes)...")
-        procs["controller"] = subprocess.Popen(commands["controller"])
+        procs["controller"] = subprocess.Popen(commands["controller"], env=env)
         procs["controller"].wait()
     except KeyboardInterrupt:
         print("\n[Info] Interrupted by user; shutting down cleanly...")
@@ -308,7 +404,7 @@ def main() -> None:
         return
 
     raw_bags_dir.mkdir(parents=True, exist_ok=True)
-    launch_experiment(commands, sim_wait=args.sim_wait, bridge_wait=args.bridge_wait)
+    launch_experiment(commands, run_cfg=run_cfg, sim_wait=args.sim_wait, bridge_wait=args.bridge_wait)
 
     verification = inspect_bag_metadata(bag_output_dir)
     meta_path = save_run_metadata(bag_output_dir, run_cfg, commands, verification)
