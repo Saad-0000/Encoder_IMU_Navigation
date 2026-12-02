@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Data & Model Artifacts (keep large binaries out of git)
+*.mcap
+*.db3
+*.npy
+*.npz
+*.pt
+*.pth
+*.png
+*.log
