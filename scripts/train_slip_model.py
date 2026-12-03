@@ -25,10 +25,17 @@ from torch.utils.data import DataLoader, TensorDataset
 
 
 class SlipCNN1D(nn.Module):
-    """Lightweight 1D temporal CNN mapping (B, W, F) -> (B,) slip discrepancy e_v."""
+    """Lightweight 1D temporal CNN mapping (B, W, F) -> (B, out_dim) slip estimates (e_v, gt_vy)."""
 
-    def __init__(self, in_features: int = 7, hidden_dim: int = 64, dropout: float = 0.15) -> None:
+    def __init__(
+        self,
+        in_features: int = 7,
+        hidden_dim: int = 64,
+        dropout: float = 0.15,
+        out_dim: int = 2,
+    ) -> None:
         super().__init__()
+        self.out_dim = out_dim
         mid_dim = max(16, hidden_dim // 2)
         self.conv = nn.Sequential(
             nn.Conv1d(in_features, mid_dim, kernel_size=3, padding=1),
@@ -47,17 +54,18 @@ class SlipCNN1D(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(hidden_dim, mid_dim),
             nn.ReLU(inplace=True),
-            nn.Linear(mid_dim, 1),
+            nn.Linear(mid_dim, out_dim),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # Input x: (B, W, F) -> Conv1d expects (B, F, W)
         h = self.conv(x.transpose(1, 2))
-        return self.head(h).squeeze(-1)
+        out = self.head(h)
+        return out.squeeze(-1) if self.out_dim == 1 else out
 
 
 class SlipLSTM(nn.Module):
-    """Lightweight 2-layer LSTM mapping (B, W, F) -> (B,) slip discrepancy e_v."""
+    """Lightweight 2-layer LSTM mapping (B, W, F) -> (B, out_dim) slip estimates (e_v, gt_vy)."""
 
     def __init__(
         self,
@@ -65,8 +73,10 @@ class SlipLSTM(nn.Module):
         hidden_dim: int = 64,
         num_layers: int = 2,
         dropout: float = 0.15,
+        out_dim: int = 2,
     ) -> None:
         super().__init__()
+        self.out_dim = out_dim
         self.lstm = nn.LSTM(
             input_size=in_features,
             hidden_size=hidden_dim,
@@ -78,13 +88,14 @@ class SlipLSTM(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(hidden_dim, max(16, hidden_dim // 2)),
             nn.ReLU(inplace=True),
-            nn.Linear(max(16, hidden_dim // 2), 1),
+            nn.Linear(max(16, hidden_dim // 2), out_dim),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         out, _ = self.lstm(x)
         last_hidden = out[:, -1, :]
-        return self.head(last_hidden).squeeze(-1)
+        pred = self.head(last_hidden)
+        return pred.squeeze(-1) if self.out_dim == 1 else pred
 
 
 def build_model(
@@ -92,13 +103,14 @@ def build_model(
     in_features: int = 7,
     hidden_dim: int = 64,
     dropout: float = 0.15,
+    out_dim: int = 2,
 ) -> nn.Module:
     """Factory for supported slip-estimator architectures."""
     arch_l = arch.lower()
     if arch_l == "cnn1d":
-        return SlipCNN1D(in_features=in_features, hidden_dim=hidden_dim, dropout=dropout)
+        return SlipCNN1D(in_features=in_features, hidden_dim=hidden_dim, dropout=dropout, out_dim=out_dim)
     if arch_l == "lstm":
-        return SlipLSTM(in_features=in_features, hidden_dim=hidden_dim, dropout=dropout)
+        return SlipLSTM(in_features=in_features, hidden_dim=hidden_dim, dropout=dropout, out_dim=out_dim)
     raise ValueError(f"Unsupported architecture '{arch}'. Choose 'cnn1d' or 'lstm'.")
 
 
@@ -122,11 +134,17 @@ def evaluate_split(
 
     y_pred = np.concatenate(preds, axis=0)
     err = y_pred - y
-    return {
+    metrics: dict[str, float] = {
         "mae": float(np.mean(np.abs(err))),
         "rmse": float(np.sqrt(np.mean(err ** 2))),
         "count": int(len(y)),
     }
+    if y.ndim == 2 and y.shape[1] >= 2:
+        metrics["e_v_mae"] = float(np.mean(np.abs(err[:, 0])))
+        metrics["e_v_rmse"] = float(np.sqrt(np.mean(err[:, 0] ** 2)))
+        metrics["vy_mae"] = float(np.mean(np.abs(err[:, 1])))
+        metrics["vy_rmse"] = float(np.sqrt(np.mean(err[:, 1] ** 2)))
+    return metrics
 
 
 @torch.no_grad()
@@ -227,6 +245,7 @@ def main() -> None:
 
     window_size = int(X_train.shape[1])
     in_features = int(X_train.shape[2])
+    out_dim = 1 if y_train.ndim == 1 else int(y_train.shape[1])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     model = build_model(
@@ -234,11 +253,12 @@ def main() -> None:
         in_features=in_features,
         hidden_dim=args.hidden_dim,
         dropout=args.dropout,
+        out_dim=out_dim,
     ).to(device)
 
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(
-        f"[Train] arch={args.arch} | params={n_params:,} | device={device} | "
+        f"[Train] arch={args.arch} | out_dim={out_dim} | params={n_params:,} | device={device} | "
         f"train={len(y_train)}, val={len(y_val)}, test={len(y_test)}"
     )
 
@@ -302,11 +322,13 @@ def main() -> None:
     checkpoint = {
         "arch": args.arch,
         "in_features": in_features,
+        "out_dim": out_dim,
         "window_size": window_size,
         "hidden_dim": args.hidden_dim,
         "dropout": args.dropout,
         "state_dict": {k: v.cpu() for k, v in model.state_dict().items()},
         "feature_cols": scaler_stats.get("feature_cols", []),
+        "target_cols": scaler_stats.get("target_cols", ["e_v"] if out_dim == 1 else ["e_v", "gt_vy"]),
         "scaler_mean": scaler_stats.get("mean", [0.0] * in_features),
         "scaler_std": scaler_stats.get("std", [1.0] * in_features),
         "val_metrics": val_final,
@@ -328,7 +350,11 @@ def main() -> None:
 
     print("\n=== Training Summary ===")
     print(f"  Val  MAE={val_final['mae']:.4f} m/s | RMSE={val_final['rmse']:.4f} m/s")
+    if "e_v_rmse" in val_final:
+        print(f"       e_v RMSE={val_final['e_v_rmse']:.4f} m/s | vy RMSE={val_final['vy_rmse']:.4f} m/s")
     print(f"  Test MAE={test_final['mae']:.4f} m/s | RMSE={test_final['rmse']:.4f} m/s")
+    if "e_v_rmse" in test_final:
+        print(f"       e_v RMSE={test_final['e_v_rmse']:.4f} m/s | vy RMSE={test_final['vy_rmse']:.4f} m/s")
     print(f"  CPU Latency (1 window): mean={latency['mean_ms']:.3f} ms | p95={latency['p95_ms']:.3f} ms")
     print(f"  Saved weights -> {ckpt_path}")
 

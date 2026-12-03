@@ -54,6 +54,7 @@ class NeuralSlipPredictor:
         ckpt = torch.load(model_path, map_location="cpu", weights_only=False)
         self.window_size = int(ckpt["window_size"])
         self.in_features = int(ckpt["in_features"])
+        self.out_dim = int(ckpt.get("out_dim", 1))
         self.mean = np.asarray(ckpt["scaler_mean"], dtype=np.float32)
         self.std = np.maximum(np.asarray(ckpt["scaler_std"], dtype=np.float32), 1e-6)
         self.speed_gate_mps = float(speed_gate_mps)
@@ -63,6 +64,7 @@ class NeuralSlipPredictor:
             in_features=self.in_features,
             hidden_dim=int(ckpt.get("hidden_dim", 64)),
             dropout=float(ckpt.get("dropout", 0.15)),
+            out_dim=self.out_dim,
         )
         self.model.load_state_dict(ckpt["state_dict"])
         self.model.eval()
@@ -81,8 +83,8 @@ class NeuralSlipPredictor:
         imu_ax: float,
         imu_ay: float,
         imu_wz: float,
-    ) -> float:
-        """Append current feature vector and return predicted slip e_v_hat (m/s)."""
+    ) -> tuple[float, float]:
+        """Append current feature vector and return predicted (e_v_hat, vy_hat) in m/s."""
         feat = np.array(
             [v_enc, w_enc, cmd_vx, cmd_wz, imu_ax, imu_ay, imu_wz],
             dtype=np.float32,
@@ -91,66 +93,74 @@ class NeuralSlipPredictor:
 
         # Near-zero-speed gate & warm-up gate
         if abs(v_enc) <= self.speed_gate_mps and abs(cmd_vx) <= self.speed_gate_mps:
-            return 0.0
+            return 0.0, 0.0
         if len(self.buffer) < self.window_size:
-            return 0.0
+            return 0.0, 0.0
 
         window = np.stack(self.buffer, axis=0)  # (W, F)
         norm_window = (window - self.mean[None, :]) / self.std[None, :]
         x_tensor = self._torch.from_numpy(norm_window[None, :, :])
         with self._torch.no_grad():
-            e_v_hat = float(self.model(x_tensor).item())
-        return e_v_hat
+            pred = self.model(x_tensor)
+        if self.out_dim == 1:
+            return float(pred.item()), 0.0
+        vals = pred.squeeze(0).cpu().numpy()
+        return float(vals[0]), float(vals[1])
 
 
 class SlipCorrectedEKF:
-    """5-state [x, y, psi, v, w] Extended Kalman Filter with analytic Jacobians."""
+    """6-state [x, y, psi, vx, vy, w] Extended Kalman Filter with analytic Jacobians."""
 
     def __init__(
         self,
         x0: np.ndarray | None = None,
-        P0_diag: tuple[float, ...] = (1e-4, 1e-4, 1e-4, 1e-2, 1e-2),
-        Q_diag: tuple[float, ...] = (1e-4, 1e-4, 1e-4, 2.5e-2, 2.5e-2),
-        R_diag: tuple[float, ...] = (1.5e-2, 4.0e-2, 4.0e-3),
+        P0_diag: tuple[float, ...] = (1e-4, 1e-4, 1e-4, 1e-2, 1e-2, 1e-2),
+        Q_diag: tuple[float, ...] = (1e-4, 1e-4, 1e-4, 2.5e-2, 2.5e-2, 2.5e-2),
+        # R_diag: [vx_meas, vy_meas, w_enc, w_imu] — w_enc heavily de-weighted so skid-steer
+        # yaw-rate slip does not corrupt heading; IMU gyro dominates yaw rate.
+        R_diag: tuple[float, ...] = (1.5e-2, 2.0e-2, 4.0, 4.0e-3),
     ) -> None:
-        self.x = np.zeros(5, dtype=np.float64) if x0 is None else np.asarray(x0, dtype=np.float64).copy()
+        self.x = np.zeros(6, dtype=np.float64) if x0 is None else np.asarray(x0, dtype=np.float64).copy()
         self.x[2] = wrap_angle(float(self.x[2]))
         self.P = np.diag(np.asarray(P0_diag, dtype=np.float64))
         self.Q = np.diag(np.asarray(Q_diag, dtype=np.float64))
         self.R = np.diag(np.asarray(R_diag, dtype=np.float64))
 
-        # Constant linear measurement Jacobian H (3x5) mapping [x, y, psi, v, w] -> [v, w_enc, w_imu]
+        # Constant linear measurement Jacobian H (4x6): [x, y, psi, vx, vy, w] -> [vx, vy, w_enc, w_imu]
         self.H = np.array(
             [
-                [0.0, 0.0, 0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0, 0.0, 1.0],
-                [0.0, 0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
             ],
             dtype=np.float64,
         )
-        self._I5 = np.eye(5, dtype=np.float64)
+        self._I6 = np.eye(6, dtype=np.float64)
 
     def predict(self, dt: float, q_scale: float = 1.0) -> np.ndarray:
-        """EKF time update using discrete unicycle kinematics and analytic Jacobian F_k."""
-        x, y, psi, v, w = self.x
+        """EKF time update using 2D body-velocity kinematics (vx, vy) and analytic Jacobian F_k."""
+        x, y, psi, vx, vy, w = self.x
         cos_p = math.cos(psi)
         sin_p = math.sin(psi)
 
         # Nonlinear state transition f(x, dt)
-        self.x[0] = x + v * cos_p * dt
-        self.x[1] = y + v * sin_p * dt
+        self.x[0] = x + (vx * cos_p - vy * sin_p) * dt
+        self.x[1] = y + (vx * sin_p + vy * cos_p) * dt
         self.x[2] = wrap_angle(psi + w * dt)
-        self.x[3] = v
-        self.x[4] = w
+        self.x[3] = vx
+        self.x[4] = vy
+        self.x[5] = w
 
         # Analytic Jacobian F_k = df/dx
         F = np.array(
             [
-                [1.0, 0.0, -v * sin_p * dt, cos_p * dt, 0.0],
-                [0.0, 1.0,  v * cos_p * dt, sin_p * dt, 0.0],
-                [0.0, 0.0,  1.0,            0.0,        dt],
-                [0.0, 0.0,  0.0,            1.0,        0.0],
-                [0.0, 0.0,  0.0,            0.0,        1.0],
+                [1.0, 0.0, (-vx * sin_p - vy * cos_p) * dt, cos_p * dt, -sin_p * dt, 0.0],
+                [0.0, 1.0, ( vx * cos_p - vy * sin_p) * dt, sin_p * dt,  cos_p * dt, 0.0],
+                [0.0, 0.0,  1.0,                            0.0,         0.0,        dt ],
+                [0.0, 0.0,  0.0,                            1.0,         0.0,        0.0],
+                [0.0, 0.0,  0.0,                            0.0,         1.0,        0.0],
+                [0.0, 0.0,  0.0,                            0.0,         0.0,        1.0],
             ],
             dtype=np.float64,
         )
@@ -163,10 +173,11 @@ class SlipCorrectedEKF:
         v_meas: float,
         w_enc: float,
         w_imu: float,
+        vy_meas: float = 0.0,
         r_scale: float = 1.0,
     ) -> np.ndarray:
         """EKF measurement update with Joseph-form covariance stabilization."""
-        z = np.array([v_meas, w_enc, w_imu], dtype=np.float64)
+        z = np.array([v_meas, vy_meas, w_enc, w_imu], dtype=np.float64)
         R_eff = r_scale * self.R
 
         y_innov = z - (self.H @ self.x)
@@ -177,7 +188,7 @@ class SlipCorrectedEKF:
         self.x[2] = wrap_angle(float(self.x[2]))
 
         # Joseph form preserves symmetry and positive semi-definiteness
-        I_KH = self._I5 - (K @ self.H)
+        I_KH = self._I6 - (K @ self.H)
         self.P = I_KH @ self.P @ I_KH.T + K @ R_eff @ K.T
         return self.x.copy()
 
@@ -200,14 +211,16 @@ def run_ekf_on_series(
             float(data["gt_y"][0]),
             float(data["gt_yaw"][0]),
             float(data["v_enc"][0]),
-            float(data["w_enc"][0]),
+            0.0,
+            float(data["imu_wz"][0]),
         ],
         dtype=np.float64,
     )
     ekf = SlipCorrectedEKF(x0=x0)
 
-    est = np.zeros((n, 5), dtype=np.float64)
+    est = np.zeros((n, 6), dtype=np.float64)
     e_v_hat_arr = np.zeros(n, dtype=np.float64)
+    vy_hat_arr = np.zeros(n, dtype=np.float64)
     v_corr_arr = np.zeros(n, dtype=np.float64)
 
     est[0] = ekf.x
@@ -222,9 +235,9 @@ def run_ekf_on_series(
         imu_ay = float(data["imu_ay"][k])
         imu_wz = float(data["imu_wz"][k])
 
-        e_v_hat = 0.0
+        e_v_hat, vy_hat = 0.0, 0.0
         if use_slip_correction and predictor is not None:
-            e_v_hat = predictor.push_and_predict(
+            e_v_hat, vy_hat = predictor.push_and_predict(
                 v_enc=v_enc,
                 w_enc=w_enc,
                 cmd_vx=cmd_vx,
@@ -236,6 +249,7 @@ def run_ekf_on_series(
 
         v_meas = v_enc - e_v_hat
         e_v_hat_arr[k] = e_v_hat
+        vy_hat_arr[k] = vy_hat
         v_corr_arr[k] = v_meas
 
         if k > 0:
@@ -243,7 +257,7 @@ def run_ekf_on_series(
             if dt <= 0.0:
                 dt = float(data["dt_sec"][k]) if "dt_sec" in data else 0.05
             ekf.predict(dt)
-            ekf.update(v_meas=v_meas, w_enc=w_enc, w_imu=imu_wz)
+            ekf.update(v_meas=v_meas, w_enc=w_enc, w_imu=imu_wz, vy_meas=vy_hat)
             est[k] = ekf.x
 
     return {
@@ -252,8 +266,10 @@ def run_ekf_on_series(
         "ekf_y": est[:, 1],
         "ekf_yaw": est[:, 2],
         "ekf_v": est[:, 3],
-        "ekf_w": est[:, 4],
+        "ekf_vy": est[:, 4],
+        "ekf_w": est[:, 5],
         "e_v_hat": e_v_hat_arr,
+        "vy_hat": vy_hat_arr,
         "v_corr": v_corr_arr,
     }
 
@@ -277,7 +293,7 @@ def load_synchronized_csv(csv_path: Path) -> dict[str, np.ndarray]:
 def save_ekf_csv(result: dict[str, np.ndarray], out_csv: Path) -> None:
     """Save offline EKF trajectory estimates to CSV."""
     out_csv.parent.mkdir(parents=True, exist_ok=True)
-    fields = ["t_sec", "ekf_x", "ekf_y", "ekf_yaw", "ekf_v", "ekf_w", "e_v_hat", "v_corr"]
+    fields = ["t_sec", "ekf_x", "ekf_y", "ekf_yaw", "ekf_v", "ekf_vy", "ekf_w", "e_v_hat", "vy_hat", "v_corr"]
     n = len(result["t_sec"])
     with open(out_csv, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -321,7 +337,7 @@ def run_ros2_node(args: argparse.Namespace) -> None:
             if self.use_slip and self.predictor is None:
                 raise RuntimeError("--use-slip-correction requires a valid --model-path.")
 
-            self.ekf = SlipCorrectedEKF(x0=np.array([origin_x, origin_y, 0.0, 0.0, 0.0]))
+            self.ekf = SlipCorrectedEKF(x0=np.array([origin_x, origin_y, 0.0, 0.0, 0.0, 0.0]))
             self.last_time = self.get_clock().now()
 
             # Latest sensor readings
@@ -371,9 +387,9 @@ def run_ros2_node(args: argparse.Namespace) -> None:
             if not (self.has_odom and self.has_imu) or dt <= 0.0 or dt > 1.0:
                 return
 
-            e_v_hat = 0.0
+            e_v_hat, vy_hat = 0.0, 0.0
             if self.use_slip and self.predictor is not None:
-                e_v_hat = self.predictor.push_and_predict(
+                e_v_hat, vy_hat = self.predictor.push_and_predict(
                     v_enc=self.v_enc,
                     w_enc=self.w_enc,
                     cmd_vx=self.cmd_vx,
@@ -384,7 +400,12 @@ def run_ros2_node(args: argparse.Namespace) -> None:
                 )
 
             self.ekf.predict(dt)
-            state = self.ekf.update(v_meas=self.v_enc - e_v_hat, w_enc=self.w_enc, w_imu=self.imu_wz)
+            state = self.ekf.update(
+                v_meas=self.v_enc - e_v_hat,
+                w_enc=self.w_enc,
+                w_imu=self.imu_wz,
+                vy_meas=vy_hat,
+            )
 
             out = Odometry()
             out.header.stamp = now.to_msg()
@@ -398,7 +419,8 @@ def run_ros2_node(args: argparse.Namespace) -> None:
             out.pose.pose.orientation.z = qz
             out.pose.pose.orientation.w = qw
             out.twist.twist.linear.x = float(state[3])
-            out.twist.twist.angular.z = float(state[4])
+            out.twist.twist.linear.y = float(state[4])
+            out.twist.twist.angular.z = float(state[5])
             self.pub.publish(out)
 
     rclpy.init()

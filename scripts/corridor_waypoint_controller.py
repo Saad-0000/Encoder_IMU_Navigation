@@ -247,21 +247,23 @@ class CorridorWaypointController(Node):
         wp_x = [wp.x for wp in self.waypoints]
         wp_y = [wp.y for wp in self.waypoints]
 
-        # Draw shaded strip (+/- drift_threshold) where Odom feedback is used
-        lx, ly, rx, ry = compute_corridor_strip(self.waypoints, self.drift_threshold)
-        if lx:
-            poly_x = lx + list(reversed(rx))
-            poly_y = ly + list(reversed(ry))
-            self.ax.fill(
-                poly_x,
-                poly_y,
-                color="lightgreen",
-                alpha=0.25,
-                zorder=1,
-                label=f"Odom Zone (±{self.drift_threshold:.2f} m)",
-            )
-            self.ax.plot(lx, ly, ":", color="forestgreen", linewidth=1.0, alpha=0.8, zorder=2)
-            self.ax.plot(rx, ry, ":", color="forestgreen", linewidth=1.0, alpha=0.8, zorder=2)
+        # Draw shaded strip (+/- drift_threshold) only for reasonable thresholds so large
+        # thresholds (e.g. 100 m to disable GT fallback) don't zoom the axes out.
+        if 0.0 < self.drift_threshold <= 5.0:
+            lx, ly, rx, ry = compute_corridor_strip(self.waypoints, self.drift_threshold)
+            if lx:
+                poly_x = lx + list(reversed(rx))
+                poly_y = ly + list(reversed(ry))
+                self.ax.fill(
+                    poly_x,
+                    poly_y,
+                    color="lightgreen",
+                    alpha=0.25,
+                    zorder=1,
+                    label=f"Odom Zone (±{self.drift_threshold:.2f} m)",
+                )
+                self.ax.plot(lx, ly, ":", color="forestgreen", linewidth=1.0, alpha=0.8, zorder=2)
+                self.ax.plot(rx, ry, ":", color="forestgreen", linewidth=1.0, alpha=0.8, zorder=2)
 
         self.ax.plot(wp_x, wp_y, "--", color="tab:green", linewidth=1.5, zorder=2, label="Corridor Path")
         self.ax.scatter(wp_x, wp_y, c="limegreen", s=55, zorder=3, label="Waypoints")
@@ -276,7 +278,8 @@ class CorridorWaypointController(Node):
                 color="darkgreen",
             )
 
-        (self.odom_line,) = self.ax.plot([], [], "-", color="tab:blue", linewidth=2.0, zorder=4, label="Odom")
+        odom_label = "EKF Odom" if "ekf" in self.odom_topic.lower() else "Odom"
+        (self.odom_line,) = self.ax.plot([], [], "-", color="tab:blue", linewidth=2.0, zorder=4, label=odom_label)
         (self.gt_line,) = self.ax.plot([], [], "-", color="tab:orange", linewidth=2.0, zorder=4, label="Ground Truth")
         (self.odom_pt,) = self.ax.plot([], [], "o", color="royalblue", markersize=7, zorder=5)
         (self.gt_pt,) = self.ax.plot([], [], "s", color="darkorange", markersize=7, zorder=5)

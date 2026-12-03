@@ -5,10 +5,11 @@
 #   run_<NN>_<traction>_<speed>_mu<friction>_v<max_v>
 #
 # Splits are strictly assigned at the run level to guarantee zero window
-# leakage between train, validation, and test sets:
-#   - train (4 runs): run_01, run_02, run_04, run_07 (covers high, med, low mu)
-#   - val   (2 runs): run_05, run_08                 (covers med, low mu)
-#   - test  (3 runs): run_03, run_06, run_09         (covers high, med, low mu)
+# leakage between train, validation, and test sets (balanced diagonal split
+# covering all 3 traction regimes and speeds 0.30–0.80 m/s):
+#   - train (4 runs): run_01, run_03, run_06, run_07 (high/med/low mu, 0.30 & 0.80 m/s)
+#   - val   (2 runs): run_05, run_08                 (med/low mu, 0.55 m/s)
+#   - test  (3 runs): run_02, run_04, run_09         (high/med/low mu, slow/med/fast)
 # =============================================================================
 
 defaults:
@@ -60,7 +61,7 @@ runs:
       drift_threshold: -1.0
 
   - run_id: "run_02_high_med_mu090_v055"
-    split: "train"
+    split: "test"
     traction_regime: "high"
     mu: 0.90
     wheel_slip:
@@ -79,7 +80,7 @@ runs:
       drift_threshold: -1.0
 
   - run_id: "run_03_high_fast_mu090_v080"
-    split: "test"
+    split: "train"
     traction_regime: "high"
     mu: 0.90
     wheel_slip:
@@ -99,7 +100,7 @@ runs:
 
   # --- Medium Traction (mu = 0.45) ---
   - run_id: "run_04_med_slow_mu045_v030"
-    split: "train"
+    split: "test"
     traction_regime: "med"
     mu: 0.45
     wheel_slip:
@@ -137,7 +138,7 @@ runs:
       drift_threshold: -1.0
 
   - run_id: "run_06_med_fast_mu045_v080"
-    split: "test"
+    split: "train"
     traction_regime: "med"
     mu: 0.45
     wheel_slip:

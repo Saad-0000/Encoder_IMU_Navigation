@@ -49,6 +49,9 @@ def build_commands(
     bag_output_dir: Path,
     setup_path: str | None = None,
     enable_live_plot: bool = False,
+    live_ekf: bool = False,
+    ekf_model_path: Path | None = None,
+    standard_ekf_only: bool = False,
 ) -> dict[str, list[str]]:
     """Construct exact ROS 2 CLI commands for a single manifest run."""
     world_path = Path(run_cfg["world_file"]).resolve()
@@ -88,7 +91,13 @@ def build_commands(
     ]
 
     # 4. Closed-loop corridor waypoint controller
-    drift_threshold = float(ctrl.get("drift_threshold", defaults.get("drift_threshold", 0.4)))
+    drift_threshold = (
+        100.0
+        if live_ekf
+        else float(ctrl.get("drift_threshold", defaults.get("drift_threshold", 0.4)))
+    )
+    ctrl_origin_x = 0.0 if live_ekf else origin_x
+    ctrl_origin_y = 0.0 if live_ekf else origin_y
     controller_script = Path("scripts/corridor_waypoint_controller.py").resolve()
     controller_cmd = [
         sys.executable, str(controller_script),
@@ -96,8 +105,8 @@ def build_commands(
         "--ros-args",
         "-p", "use_sim_time:=true",
         "-p", f"csv_path:={waypoint_csv}",
-        "-p", f"origin_x:={origin_x}",
-        "-p", f"origin_y:={origin_y}",
+        "-p", f"origin_x:={ctrl_origin_x}",
+        "-p", f"origin_y:={ctrl_origin_y}",
         "-p", f"gt_pose_topic:={gt_pose_topic}",
         "-p", f"gt_pose_index:={gt_pose_index}",
         "-p", f"control_rate_hz:={control_rate_hz}",
@@ -109,13 +118,32 @@ def build_commands(
         "-p", f"kp_heading:={float(ctrl.get('kp_heading', 1.6))}",
         "-p", f"enable_live_plot:={'true' if enable_live_plot else 'false'}",
     ]
+    if live_ekf:
+        controller_cmd.extend(["-p", "odom_topic:=/a200_0000/ekf/odom"])
 
-    return {
+    cmds: dict[str, list[str]] = {
         "simulation": sim_cmd,
         "bridge": bridge_cmd,
-        "bag_record": bag_cmd,
-        "controller": controller_cmd,
     }
+    if live_ekf:
+        venv_py = Path(".venv/bin/python3").absolute()
+        ekf_py = str(venv_py) if venv_py.exists() else sys.executable
+        ekf_script = Path("scripts/ekf_slip_node.py").resolve()
+        model_p = (ekf_model_path or Path("~/orchard_data/models/slip_model.pt")).expanduser()
+        ekf_cmd = [
+            ekf_py, str(ekf_script),
+            "--mode", "ros2",
+            "--origin-x", f"{origin_x}",
+            "--origin-y", f"{origin_y}",
+        ]
+        if not standard_ekf_only:
+            ekf_cmd.extend(["--use-slip-correction", "--model-path", str(model_p)])
+        cmds["ekf_node"] = ekf_cmd
+    else:
+        cmds["bag_record"] = bag_cmd
+
+    cmds["controller"] = controller_cmd
+    return cmds
 
 
 def inspect_bag_metadata(bag_dir: Path) -> dict[str, Any]:
@@ -262,6 +290,7 @@ def launch_experiment(
     procs: dict[str, subprocess.Popen | None] = {
         "simulation": None,
         "bridge": None,
+        "ekf_node": None,
         "bag_record": None,
         "controller": None,
     }
@@ -276,9 +305,15 @@ def launch_experiment(
         procs["bridge"] = subprocess.Popen(commands["bridge"], env=env)
         time.sleep(bridge_wait)
 
-        print("[Launch] Starting MCAP bag recorder...")
-        procs["bag_record"] = subprocess.Popen(commands["bag_record"], env=env)
-        time.sleep(2.0)
+        if "ekf_node" in commands:
+            print("[Launch] Starting live EKF node...")
+            procs["ekf_node"] = subprocess.Popen(commands["ekf_node"], env=env)
+            time.sleep(2.0)
+
+        if "bag_record" in commands:
+            print("[Launch] Starting MCAP bag recorder...")
+            procs["bag_record"] = subprocess.Popen(commands["bag_record"], env=env)
+            time.sleep(2.0)
 
         print("[Launch] Starting corridor waypoint controller (Ctrl+C when loop completes)...")
         procs["controller"] = subprocess.Popen(commands["controller"], env=env)
@@ -288,6 +323,7 @@ def launch_experiment(
     finally:
         terminate_process(procs["controller"], "controller")
         terminate_process(procs["bag_record"], "bag_record")
+        terminate_process(procs["ekf_node"], "ekf_node")
         terminate_process(procs["bridge"], "bridge")
         terminate_process(procs["simulation"], "simulation")
 
@@ -335,6 +371,22 @@ def parse_args() -> argparse.Namespace:
         help="Enable matplotlib live plot in corridor_waypoint_controller.py.",
     )
     parser.add_argument(
+        "--live-ekf",
+        action="store_true",
+        help="Closed-loop live test: run live Slip-Corrected EKF and steer purely on /a200_0000/ekf/odom (no bag recording).",
+    )
+    parser.add_argument(
+        "--standard-ekf",
+        action="store_true",
+        help="With --live-ekf, run Standard EKF without neural slip correction for side-by-side comparison.",
+    )
+    parser.add_argument(
+        "--ekf-model",
+        type=Path,
+        default=Path("~/orchard_data/models/slip_model.pt").expanduser(),
+        help="Path to trained slip_model.pt for --live-ekf.",
+    )
+    parser.add_argument(
         "--sim-wait",
         type=float,
         default=12.0,
@@ -379,6 +431,9 @@ def main() -> None:
         bag_output_dir=bag_output_dir,
         setup_path=args.setup_path,
         enable_live_plot=args.live_plot,
+        live_ekf=args.live_ekf,
+        ekf_model_path=args.ekf_model,
+        standard_ekf_only=args.standard_ekf,
     )
 
     if args.verify_only:
@@ -401,6 +456,10 @@ def main() -> None:
             f"After recording, verify with:\n  python3 scripts/run_experiment.py "
             f"--run-id {args.run_id} --verify-only"
         )
+        return
+
+    if args.live_ekf:
+        launch_experiment(commands, run_cfg=run_cfg, sim_wait=args.sim_wait, bridge_wait=args.bridge_wait)
         return
 
     raw_bags_dir.mkdir(parents=True, exist_ok=True)

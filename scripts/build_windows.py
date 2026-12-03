@@ -31,14 +31,14 @@ FEATURE_COLS = [
     "imu_ay",
     "imu_wz",
 ]
-TARGET_COL = "e_v"
+TARGET_COLS = ["e_v", "gt_vy"]
 MASK_COL = "is_moving"
 
 
 def load_run_csv(csv_path: Path) -> tuple[str, str, np.ndarray, np.ndarray, np.ndarray]:
-    """Load feature matrix (T, F), target vector (T,), and is_moving mask (T,) from a run CSV."""
+    """Load feature matrix (T, F), target matrix (T, D), and is_moving mask (T,) from a run CSV."""
     feats: list[list[float]] = []
-    targets: list[float] = []
+    targets: list[list[float]] = []
     moving: list[int] = []
     run_id = csv_path.stem
     split = ""
@@ -50,7 +50,7 @@ def load_run_csv(csv_path: Path) -> tuple[str, str, np.ndarray, np.ndarray, np.n
                 run_id = row.get("run_id", run_id)
                 split = row["split"].strip().lower()
             feats.append([float(row[col]) for col in FEATURE_COLS])
-            targets.append(float(row[TARGET_COL]))
+            targets.append([float(row[col]) for col in TARGET_COLS])
             moving.append(int(float(row[MASK_COL])))
 
     if not feats:
@@ -72,31 +72,32 @@ def extract_causal_windows(
     window_size: int = 20,
     stride: int = 1,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Build causal sliding windows of shape (N, W, F) where is_moving[end_idx] == 1."""
+    """Build causal sliding windows of shape (N, W, F) and targets (N, D) where is_moving[end_idx] == 1."""
     n_steps, n_feat = features.shape
+    n_targ = targets.shape[1] if targets.ndim == 2 else 1
     if n_steps < window_size:
         return (
             np.empty((0, window_size, n_feat), dtype=np.float32),
-            np.empty((0,), dtype=np.float32),
+            np.empty((0, n_targ), dtype=np.float32),
         )
 
     X_list: list[np.ndarray] = []
-    y_list: list[float] = []
+    y_list: list[np.ndarray] = []
 
     for end_idx in range(window_size - 1, n_steps, stride):
         if is_moving[end_idx] != 1:
             continue
         start_idx = end_idx - window_size + 1
         X_list.append(features[start_idx : end_idx + 1])
-        y_list.append(float(targets[end_idx]))
+        y_list.append(targets[end_idx])
 
     if not X_list:
         return (
             np.empty((0, window_size, n_feat), dtype=np.float32),
-            np.empty((0,), dtype=np.float32),
+            np.empty((0, n_targ), dtype=np.float32),
         )
 
-    return np.stack(X_list, axis=0).astype(np.float32), np.asarray(y_list, dtype=np.float32)
+    return np.stack(X_list, axis=0).astype(np.float32), np.stack(y_list, axis=0).astype(np.float32)
 
 
 def build_dataset(
@@ -129,6 +130,7 @@ def build_dataset(
         print(f"  [{split:5s}] {run_id:30s} -> {len(y_run):5d} moving windows")
 
     n_feat = len(FEATURE_COLS)
+    n_targ = len(TARGET_COLS)
     arrays_X: dict[str, np.ndarray] = {}
     arrays_y: dict[str, np.ndarray] = {}
     for split in ("train", "val", "test"):
@@ -137,7 +139,7 @@ def build_dataset(
             arrays_y[split] = np.concatenate(split_y[split], axis=0)
         else:
             arrays_X[split] = np.empty((0, window_size, n_feat), dtype=np.float32)
-            arrays_y[split] = np.empty((0,), dtype=np.float32)
+            arrays_y[split] = np.empty((0, n_targ), dtype=np.float32)
 
     if len(arrays_X["train"]) == 0:
         raise RuntimeError("No training windows were generated. Check your train CSVs.")
@@ -158,7 +160,7 @@ def build_dataset(
 
     scaler_stats = {
         "feature_cols": FEATURE_COLS,
-        "target_col": TARGET_COL,
+        "target_cols": TARGET_COLS,
         "window_size": window_size,
         "stride": stride,
         "mean": [round(float(m), 8) for m in mean],
