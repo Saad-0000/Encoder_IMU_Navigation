@@ -52,14 +52,17 @@ def build_commands(
     live_ekf: bool = False,
     ekf_model_path: Path | None = None,
     standard_ekf_only: bool = False,
+    record_bag: bool = False,
+    ekf_drift_threshold: float | None = None,
+    compare_ekf: bool = False,
 ) -> dict[str, list[str]]:
     """Construct exact ROS 2 CLI commands for a single manifest run."""
     world_path = Path(run_cfg["world_file"]).resolve()
     waypoint_csv = Path(run_cfg.get("waypoint_csv", defaults.get("waypoint_csv", "orchard_loop_waypoints.csv"))).resolve()
     ctrl = run_cfg.get("controller", {})
 
-    origin_x = float(defaults.get("origin_x", 0.0))
-    origin_y = float(defaults.get("origin_y", -1.5))
+    origin_x = float(run_cfg.get("origin_x", defaults.get("origin_x", 0.0)))
+    origin_y = float(run_cfg.get("origin_y", defaults.get("origin_y", -1.5)))
     gt_pose_topic = str(defaults.get("gt_pose_topic", "/model/a200_0000/robot/pose"))
     gt_pose_index = int(defaults.get("gt_pose_index", 5))
     control_rate_hz = float(defaults.get("control_rate_hz", 20.0))
@@ -83,19 +86,29 @@ def build_commands(
     ]
 
     # 3. MCAP bag recording
+    record_topics = list(topics)
+    if live_ekf and "/a200_0000/ekf/odom" not in record_topics:
+        record_topics.append("/a200_0000/ekf/odom")
     bag_cmd = [
         "ros2", "bag", "record",
         "-s", "mcap",
         "-o", str(bag_output_dir),
-        *topics,
+        *record_topics,
     ]
 
     # 4. Closed-loop corridor waypoint controller
-    drift_threshold = (
-        100.0
-        if live_ekf
-        else float(ctrl.get("drift_threshold", defaults.get("drift_threshold", 0.4)))
-    )
+    if live_ekf:
+        if ekf_drift_threshold is not None:
+            drift_threshold = float(ekf_drift_threshold)
+        elif record_bag:
+            # Use manifest safety threshold (e.g. 1.2 m) during DAgger recording so
+            # the robot stays clear of orchard trees if EKF drifts, otherwise 100 m.
+            cfg_dt = float(ctrl.get("drift_threshold", 1.2))
+            drift_threshold = cfg_dt if cfg_dt > 0.0 else 1.2
+        else:
+            drift_threshold = 100.0
+    else:
+        drift_threshold = float(ctrl.get("drift_threshold", defaults.get("drift_threshold", 0.4)))
     ctrl_origin_x = 0.0 if live_ekf else origin_x
     ctrl_origin_y = 0.0 if live_ekf else origin_y
     controller_script = Path("scripts/corridor_waypoint_controller.py").resolve()
@@ -120,6 +133,8 @@ def build_commands(
     ]
     if live_ekf:
         controller_cmd.extend(["-p", "odom_topic:=/a200_0000/ekf/odom"])
+    if compare_ekf:
+        controller_cmd.extend(["-p", "compare_odom_topic:=/a200_0000/ekf_std/odom"])
 
     cmds: dict[str, list[str]] = {
         "simulation": sim_cmd,
@@ -139,7 +154,15 @@ def build_commands(
         if not standard_ekf_only:
             ekf_cmd.extend(["--use-slip-correction", "--model-path", str(model_p)])
         cmds["ekf_node"] = ekf_cmd
-    else:
+        if compare_ekf:
+            cmds["std_ekf_node"] = [
+                ekf_py, str(ekf_script),
+                "--mode", "ros2",
+                "--origin-x", f"{origin_x}",
+                "--origin-y", f"{origin_y}",
+                "--output-topic", "/a200_0000/ekf_std/odom",
+            ]
+    if (not live_ekf) or record_bag:
         cmds["bag_record"] = bag_cmd
 
     cmds["controller"] = controller_cmd
@@ -291,6 +314,7 @@ def launch_experiment(
         "simulation": None,
         "bridge": None,
         "ekf_node": None,
+        "std_ekf_node": None,
         "bag_record": None,
         "controller": None,
     }
@@ -310,6 +334,11 @@ def launch_experiment(
             procs["ekf_node"] = subprocess.Popen(commands["ekf_node"], env=env)
             time.sleep(2.0)
 
+        if "std_ekf_node" in commands:
+            print("[Launch] Starting parallel Standard EKF node for live comparison...")
+            procs["std_ekf_node"] = subprocess.Popen(commands["std_ekf_node"], env=env)
+            time.sleep(1.0)
+
         if "bag_record" in commands:
             print("[Launch] Starting MCAP bag recorder...")
             procs["bag_record"] = subprocess.Popen(commands["bag_record"], env=env)
@@ -323,6 +352,7 @@ def launch_experiment(
     finally:
         terminate_process(procs["controller"], "controller")
         terminate_process(procs["bag_record"], "bag_record")
+        terminate_process(procs["std_ekf_node"], "std_ekf_node")
         terminate_process(procs["ekf_node"], "ekf_node")
         terminate_process(procs["bridge"], "bridge")
         terminate_process(procs["simulation"], "simulation")
@@ -381,10 +411,26 @@ def parse_args() -> argparse.Namespace:
         help="With --live-ekf, run Standard EKF without neural slip correction for side-by-side comparison.",
     )
     parser.add_argument(
+        "--compare-ekf",
+        action="store_true",
+        help="Live comparison mode: steer with AI Slip-Corrected EKF and run Standard EKF in parallel on the same live plot.",
+    )
+    parser.add_argument(
         "--ekf-model",
         type=Path,
         default=Path("~/orchard_data/models/slip_model.pt").expanduser(),
         help="Path to trained slip_model.pt for --live-ekf.",
+    )
+    parser.add_argument(
+        "--record-bag",
+        action="store_true",
+        help="With --live-ekf, record an MCAP bag (including GT pose & /a200_0000/ekf/odom) for closed-loop DAgger retraining.",
+    )
+    parser.add_argument(
+        "--ekf-drift-threshold",
+        type=float,
+        default=None,
+        help="Optional GT safety-fallback threshold (m) when using --live-ekf (default: 100.0 without --record-bag, manifest value or 1.2 with --record-bag).",
     )
     parser.add_argument(
         "--sim-wait",
@@ -425,6 +471,10 @@ def main() -> None:
     raw_bags_dir = Path(defaults.get("raw_bags_dir", "~/orchard_data/raw_bags")).expanduser()
     bag_output_dir = raw_bags_dir / args.run_id
 
+    if args.compare_ekf:
+        args.live_ekf = True
+        args.live_plot = True
+
     commands = build_commands(
         run_cfg=run_cfg,
         defaults=defaults,
@@ -434,6 +484,9 @@ def main() -> None:
         live_ekf=args.live_ekf,
         ekf_model_path=args.ekf_model,
         standard_ekf_only=args.standard_ekf,
+        record_bag=args.record_bag,
+        ekf_drift_threshold=args.ekf_drift_threshold,
+        compare_ekf=args.compare_ekf,
     )
 
     if args.verify_only:
@@ -458,7 +511,7 @@ def main() -> None:
         )
         return
 
-    if args.live_ekf:
+    if args.live_ekf and not args.record_bag:
         launch_experiment(commands, run_cfg=run_cfg, sim_wait=args.sim_wait, bridge_wait=args.bridge_wait)
         return
 

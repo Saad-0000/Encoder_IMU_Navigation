@@ -213,3 +213,81 @@ runs:
       lookahead_dist: 1.2
       kp_heading: 1.8
       drift_threshold: -1.0
+
+  # --- Closed-Loop DAgger Runs (steered by live Slip-Corrected EKF, split: train only) ---
+  # Keeps val (run_05, run_08) and test (run_02, run_04, run_09) strictly isolated.
+  - run_id: "run_10_dagger_high_slow_mu090_v030"
+    split: "train"
+    traction_regime: "high"
+    mu: 0.90
+    wheel_slip:
+      slip_compliance_longitudinal: 1.0
+      slip_compliance_lateral: 1.0
+    speed_profile: "slow"
+    world_file: "worlds/orchard_mu090.sdf"
+    waypoint_csv: "orchard_loop_waypoints.csv"
+    controller:
+      min_linear_vel: 0.10
+      max_linear_vel: 0.30
+      min_angular_vel: 0.0
+      max_angular_vel: 0.50
+      lookahead_dist: 1.0
+      kp_heading: 1.4
+      drift_threshold: 1.2
+
+  - run_id: "run_11_dagger_high_fast_mu090_v080"
+    split: "train"
+    traction_regime: "high"
+    mu: 0.90
+    wheel_slip:
+      slip_compliance_longitudinal: 1.0
+      slip_compliance_lateral: 1.0
+    speed_profile: "fast"
+    world_file: "worlds/orchard_mu090.sdf"
+    waypoint_csv: "orchard_loop_waypoints.csv"
+    controller:
+      min_linear_vel: 0.15
+      max_linear_vel: 0.80
+      min_angular_vel: 0.0
+      max_angular_vel: 0.95
+      lookahead_dist: 1.2
+      kp_heading: 1.8
+      drift_threshold: 1.2
+
+  - run_id: "run_12_dagger_med_fast_mu045_v080"
+    split: "train"
+    traction_regime: "med"
+    mu: 0.45
+    wheel_slip:
+      slip_compliance_longitudinal: 2.5
+      slip_compliance_lateral: 1.5
+    speed_profile: "fast"
+    world_file: "worlds/orchard_mu045.sdf"
+    waypoint_csv: "orchard_loop_waypoints.csv"
+    controller:
+      min_linear_vel: 0.15
+      max_linear_vel: 0.80
+      min_angular_vel: 0.0
+      max_angular_vel: 0.95
+      lookahead_dist: 1.2
+      kp_heading: 1.8
+      drift_threshold: 1.2
+
+  - run_id: "run_13_dagger_low_slow_mu025_v030"
+    split: "train"
+    traction_regime: "low"
+    mu: 0.25
+    wheel_slip:
+      slip_compliance_longitudinal: 3.2
+      slip_compliance_lateral: 1.8
+    speed_profile: "slow"
+    world_file: "worlds/orchard_mu025.sdf"
+    waypoint_csv: "orchard_loop_waypoints.csv"
+    controller:
+      min_linear_vel: 0.10
+      max_linear_vel: 0.30
+      min_angular_vel: 0.0
+      max_angular_vel: 0.50
+      lookahead_dist: 1.0
+      kp_heading: 1.4
+      drift_threshold: 1.2

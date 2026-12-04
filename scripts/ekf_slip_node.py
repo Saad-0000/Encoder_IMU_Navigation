@@ -44,6 +44,53 @@ def quaternion_from_yaw(yaw: float) -> tuple[float, float, float, float]:
     return (0.0, 0.0, math.sin(half), math.cos(half))
 
 
+class RollPitchTiltCompensator:
+    """Complementary filter estimating roll (phi) & pitch (theta) from 6-axis IMU
+    to project body-frame angular rates (wx, wy, wz) into world-frame yaw rate.
+    """
+
+    def __init__(self, alpha: float = 0.98) -> None:
+        self.alpha = float(alpha)
+        self.roll = 0.0
+        self.pitch = 0.0
+        self.initialized = False
+
+    def reset(self) -> None:
+        self.roll = 0.0
+        self.pitch = 0.0
+        self.initialized = False
+
+    def update_and_project_yaw_rate(
+        self,
+        ax: float,
+        ay: float,
+        az: float,
+        wx: float,
+        wy: float,
+        wz: float,
+        dt: float,
+    ) -> float:
+        """Update roll/pitch estimate and return tilt-compensated world yaw rate (rad/s)."""
+        phi_acc = math.atan2(ay, az)
+        theta_acc = math.atan2(-ax, math.hypot(ay, az))
+
+        if not self.initialized or dt <= 0.0:
+            self.roll = phi_acc
+            self.pitch = theta_acc
+            self.initialized = True
+        else:
+            sp, cp = math.sin(self.roll), math.cos(self.roll)
+            ct = max(0.1, math.cos(self.pitch))
+            tt = math.sin(self.pitch) / ct
+            phi_dot = wx + sp * tt * wy + cp * tt * wz
+            theta_dot = cp * wy - sp * wz
+            self.roll = self.alpha * (self.roll + phi_dot * dt) + (1.0 - self.alpha) * phi_acc
+            self.pitch = self.alpha * (self.pitch + theta_dot * dt) + (1.0 - self.alpha) * theta_acc
+
+        ct_now = max(0.1, math.cos(self.pitch))
+        return (math.sin(self.roll) * wy + math.cos(self.roll) * wz) / ct_now
+
+
 class NeuralSlipPredictor:
     """Wrapper around a trained PyTorch checkpoint (`slip_model.pt`) with sliding window buffer."""
 
@@ -205,6 +252,16 @@ def run_ekf_on_series(
     if predictor is not None:
         predictor.reset()
 
+    tilt_comp = RollPitchTiltCompensator(alpha=0.98)
+    w_imu_0 = tilt_comp.update_and_project_yaw_rate(
+        ax=float(data["imu_ax"][0]),
+        ay=float(data["imu_ay"][0]),
+        az=float(data["imu_az"][0]),
+        wx=float(data["imu_wx"][0]),
+        wy=float(data["imu_wy"][0]),
+        wz=float(data["imu_wz"][0]),
+        dt=0.0,
+    )
     x0 = np.array(
         [
             float(data["gt_x"][0]),
@@ -212,7 +269,7 @@ def run_ekf_on_series(
             float(data["gt_yaw"][0]),
             float(data["v_enc"][0]),
             0.0,
-            float(data["imu_wz"][0]),
+            w_imu_0,
         ],
         dtype=np.float64,
     )
@@ -233,6 +290,9 @@ def run_ekf_on_series(
         cmd_wz = float(data["cmd_wz"][k])
         imu_ax = float(data["imu_ax"][k])
         imu_ay = float(data["imu_ay"][k])
+        imu_az = float(data["imu_az"][k])
+        imu_wx = float(data["imu_wx"][k])
+        imu_wy = float(data["imu_wy"][k])
         imu_wz = float(data["imu_wz"][k])
 
         e_v_hat, vy_hat = 0.0, 0.0
@@ -256,8 +316,13 @@ def run_ekf_on_series(
             dt = float(data["t_sec"][k] - data["t_sec"][k - 1])
             if dt <= 0.0:
                 dt = float(data["dt_sec"][k]) if "dt_sec" in data else 0.05
+            w_imu_world = tilt_comp.update_and_project_yaw_rate(
+                ax=imu_ax, ay=imu_ay, az=imu_az,
+                wx=imu_wx, wy=imu_wy, wz=imu_wz,
+                dt=dt,
+            )
             ekf.predict(dt)
-            ekf.update(v_meas=v_meas, w_enc=w_enc, w_imu=imu_wz, vy_meas=vy_hat)
+            ekf.update(v_meas=v_meas, w_enc=w_enc, w_imu=w_imu_world, vy_meas=vy_hat)
             est[k] = ekf.x
 
     return {
@@ -321,7 +386,7 @@ def run_ros2_node(args: argparse.Namespace) -> None:
             self.declare_parameter("odom_topic", "/a200_0000/platform/odom")
             self.declare_parameter("imu_topic", "/a200_0000/sensors/imu_0/data")
             self.declare_parameter("cmd_vel_topic", "/a200_0000/cmd_vel")
-            self.declare_parameter("output_topic", "/a200_0000/ekf/odom")
+            self.declare_parameter("output_topic", args.output_topic)
 
             self.use_slip = self.get_parameter("use_slip_correction").get_parameter_value().bool_value
             model_path_str = self.get_parameter("model_path").get_parameter_value().string_value
@@ -338,6 +403,7 @@ def run_ros2_node(args: argparse.Namespace) -> None:
                 raise RuntimeError("--use-slip-correction requires a valid --model-path.")
 
             self.ekf = SlipCorrectedEKF(x0=np.array([origin_x, origin_y, 0.0, 0.0, 0.0, 0.0]))
+            self.tilt_comp = RollPitchTiltCompensator(alpha=0.98)
             self.last_time = self.get_clock().now()
 
             # Latest sensor readings
@@ -345,6 +411,9 @@ def run_ros2_node(args: argparse.Namespace) -> None:
             self.w_enc = 0.0
             self.imu_ax = 0.0
             self.imu_ay = 0.0
+            self.imu_az = 9.81
+            self.imu_wx = 0.0
+            self.imu_wy = 0.0
             self.imu_wz = 0.0
             self.cmd_vx = 0.0
             self.cmd_wz = 0.0
@@ -373,6 +442,9 @@ def run_ros2_node(args: argparse.Namespace) -> None:
         def _imu_cb(self, msg: Imu) -> None:
             self.imu_ax = float(msg.linear_acceleration.x)
             self.imu_ay = float(msg.linear_acceleration.y)
+            self.imu_az = float(msg.linear_acceleration.z)
+            self.imu_wx = float(msg.angular_velocity.x)
+            self.imu_wy = float(msg.angular_velocity.y)
             self.imu_wz = float(msg.angular_velocity.z)
             self.has_imu = True
 
@@ -399,11 +471,16 @@ def run_ros2_node(args: argparse.Namespace) -> None:
                     imu_wz=self.imu_wz,
                 )
 
+            w_imu_world = self.tilt_comp.update_and_project_yaw_rate(
+                ax=self.imu_ax, ay=self.imu_ay, az=self.imu_az,
+                wx=self.imu_wx, wy=self.imu_wy, wz=self.imu_wz,
+                dt=dt,
+            )
             self.ekf.predict(dt)
             state = self.ekf.update(
                 v_meas=self.v_enc - e_v_hat,
                 w_enc=self.w_enc,
-                w_imu=self.imu_wz,
+                w_imu=w_imu_world,
                 vy_meas=vy_hat,
             )
 
@@ -470,6 +547,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--origin-x", type=float, default=0.0, help="Initial X pose (m) for ROS 2 mode.")
     parser.add_argument("--origin-y", type=float, default=-1.5, help="Initial Y pose (m) for ROS 2 mode.")
+    parser.add_argument(
+        "--output-topic",
+        type=str,
+        default="/a200_0000/ekf/odom",
+        help="Output Odometry topic for ROS 2 mode (default: /a200_0000/ekf/odom).",
+    )
     return parser.parse_args()
 
 

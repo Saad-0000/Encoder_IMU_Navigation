@@ -115,6 +115,7 @@ class CorridorWaypointController(Node):
         # Runtime-configurable ROS 2 parameters
         self.declare_parameter("csv_path", "waypoints.csv")
         self.declare_parameter("odom_topic", "/a200_0000/platform/odom")
+        self.declare_parameter("compare_odom_topic", "")
         self.declare_parameter("gt_pose_topic", "/model/a200_0000/robot/pose")
         self.declare_parameter("gt_pose_type", "pose_array")  # "pose_array" or "pose_stamped"
         self.declare_parameter("gt_pose_index", 5)           # Index 5 in poses array for Husky world pose
@@ -145,6 +146,7 @@ class CorridorWaypointController(Node):
 
         csv_path = self.get_parameter("csv_path").get_parameter_value().string_value
         self.odom_topic = self.get_parameter("odom_topic").get_parameter_value().string_value
+        self.compare_odom_topic = self.get_parameter("compare_odom_topic").get_parameter_value().string_value
         self.gt_pose_topic = self.get_parameter("gt_pose_topic").get_parameter_value().string_value
         self.gt_pose_type = self.get_parameter("gt_pose_type").get_parameter_value().string_value.lower()
         self.gt_pose_index = self.get_parameter("gt_pose_index").get_parameter_value().integer_value
@@ -203,10 +205,17 @@ class CorridorWaypointController(Node):
         # Trajectory histories for plotting
         self.odom_x_hist: list[float] = []
         self.odom_y_hist: list[float] = []
+        self.compare_x_hist: list[float] = []
+        self.compare_y_hist: list[float] = []
         self.gt_x_hist: list[float] = []
         self.gt_y_hist: list[float] = []
 
         self.odom_sub = self.create_subscription(Odometry, self.odom_topic, self._odom_cb, 20)
+        self.compare_odom_sub = (
+            self.create_subscription(Odometry, self.compare_odom_topic, self._compare_odom_cb, 20)
+            if self.compare_odom_topic
+            else None
+        )
 
         if self.gt_pose_type == "pose_stamped":
             self.gt_sub = self.create_subscription(PoseStamped, self.gt_pose_topic, self._gt_pose_stamped_cb, 20)
@@ -224,8 +233,10 @@ class CorridorWaypointController(Node):
         self.fig = None
         self.ax = None
         self.odom_line = None
+        self.compare_line = None
         self.gt_line = None
         self.odom_pt = None
+        self.compare_pt = None
         self.gt_pt = None
         self.active_wp_pt = None
 
@@ -278,8 +289,11 @@ class CorridorWaypointController(Node):
                 color="darkgreen",
             )
 
-        odom_label = "EKF Odom" if "ekf" in self.odom_topic.lower() else "Odom"
+        odom_label = "AI Slip-EKF" if self.compare_odom_topic else ("EKF Odom" if "ekf" in self.odom_topic.lower() else "Odom")
         (self.odom_line,) = self.ax.plot([], [], "-", color="tab:blue", linewidth=2.0, zorder=4, label=odom_label)
+        if self.compare_odom_topic:
+            (self.compare_line,) = self.ax.plot([], [], "--", color="tab:red", linewidth=2.0, zorder=4, label="Standard EKF")
+            (self.compare_pt,) = self.ax.plot([], [], "^", color="crimson", markersize=7, zorder=5)
         (self.gt_line,) = self.ax.plot([], [], "-", color="tab:orange", linewidth=2.0, zorder=4, label="Ground Truth")
         (self.odom_pt,) = self.ax.plot([], [], "o", color="royalblue", markersize=7, zorder=5)
         (self.gt_pt,) = self.ax.plot([], [], "s", color="darkorange", markersize=7, zorder=5)
@@ -308,6 +322,10 @@ class CorridorWaypointController(Node):
             self.odom_line.set_data(self.odom_x_hist, self.odom_y_hist)
             self.odom_pt.set_data([self.odom_x_hist[-1]], [self.odom_y_hist[-1]])
 
+        if self.compare_line is not None and self.compare_x_hist:
+            self.compare_line.set_data(self.compare_x_hist, self.compare_y_hist)
+            self.compare_pt.set_data([self.compare_x_hist[-1]], [self.compare_y_hist[-1]])
+
         if self.gt_x_hist:
             self.gt_line.set_data(self.gt_x_hist, self.gt_y_hist)
             self.gt_pt.set_data([self.gt_x_hist[-1]], [self.gt_y_hist[-1]])
@@ -315,11 +333,18 @@ class CorridorWaypointController(Node):
         cur_wp = self.waypoints[min(self.current_idx, len(self.waypoints) - 1)]
         self.active_wp_pt.set_data([cur_wp.x], [cur_wp.y])
 
-        source_label = "GROUND TRUTH" if self.using_gt else "ODOM"
-        self.ax.set_title(
-            f"Orchard Traversal | GT-to-Path Drift: {self.current_drift:.2f} m "
-            f"(Thresh: {self.drift_threshold:.2f} m) | Feedback: {source_label}"
-        )
+        if self.compare_odom_topic and self.gt_x_hist and self.odom_x_hist and self.compare_x_hist:
+            ai_err = math.hypot(self.odom_x_hist[-1] - self.gt_x_hist[-1], self.odom_y_hist[-1] - self.gt_y_hist[-1])
+            std_err = math.hypot(self.compare_x_hist[-1] - self.gt_x_hist[-1], self.compare_y_hist[-1] - self.gt_y_hist[-1])
+            self.ax.set_title(
+                f"Live Global Comparison | AI Slip-EKF Err: {ai_err:.2f} m | Standard EKF Err: {std_err:.2f} m"
+            )
+        else:
+            source_label = "GROUND TRUTH" if self.using_gt else "ODOM"
+            self.ax.set_title(
+                f"Orchard Traversal | GT-to-Path Drift: {self.current_drift:.2f} m "
+                f"(Thresh: {self.drift_threshold:.2f} m) | Feedback: {source_label}"
+            )
 
         self.ax.relim()
         self.ax.autoscale_view()
@@ -338,6 +363,11 @@ class CorridorWaypointController(Node):
 
         self.odom_x_hist.append(self.odom_x)
         self.odom_y_hist.append(self.odom_y)
+
+    def _compare_odom_cb(self, msg: Odometry) -> None:
+        pos = msg.pose.pose.position
+        self.compare_x_hist.append(self.origin_x + float(pos.x))
+        self.compare_y_hist.append(self.origin_y + float(pos.y))
 
     def _gt_pose_array_cb(self, msg: PoseArray) -> None:
         if len(msg.poses) > self.gt_pose_index:

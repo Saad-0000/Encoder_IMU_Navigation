@@ -1,0 +1,387 @@
+defaults:
+  data_root: ~/orchard_data_combined
+  raw_bags_dir: ~/orchard_data_combined/raw_bags
+  processed_csv_dir: ~/orchard_data_combined/processed_csv
+  windows_dir: ~/orchard_data_combined/windows
+  models_dir: ~/orchard_data_combined/models_cnn
+  eval_dir: ~/orchard_data_combined/eval
+  waypoint_csv: waypoints/corridor_04_05_loop_waypoints.csv
+  robot_namespace: /a200_0000
+  origin_x: -2.5
+  origin_y: 4.5
+  gt_pose_topic: /model/a200_0000/robot/pose
+  gt_pose_index: 5
+  drift_threshold: -1.0
+  control_rate_hz: 20.0
+  enable_live_plot: false
+  record_topics:
+  - /clock
+  - /model/a200_0000/robot/pose
+  - /a200_0000/sensors/imu_0/data
+  - /a200_0000/platform/odom
+  - /a200_0000/platform/joint_states
+  - /a200_0000/platform/odom/filtered
+  - /a200_0000/cmd_vel
+  - /a200_0000/tf
+  - /a200_0000/tf_static
+runs:
+- run_id: test_c04_c05_high_slow
+  split: test
+  traction_regime: high
+  mu: 0.9
+  wheel_slip:
+    slip_compliance_longitudinal: 1.0
+    slip_compliance_lateral: 1.0
+  speed_profile: slow
+  world_file: worlds/orchard_mu090.sdf
+  waypoint_csv: waypoints/corridor_04_05_loop_waypoints.csv
+  origin_x: -2.5
+  origin_y: 4.5
+  controller:
+    min_linear_vel: 0.1
+    max_linear_vel: 0.3
+    min_angular_vel: 0.0
+    max_angular_vel: 0.5
+    lookahead_dist: 1.0
+    kp_heading: 1.4
+    drift_threshold: -1.0
+- run_id: test_c04_c05_high_med
+  split: test
+  traction_regime: high
+  mu: 0.9
+  wheel_slip:
+    slip_compliance_longitudinal: 1.0
+    slip_compliance_lateral: 1.0
+  speed_profile: med
+  world_file: worlds/orchard_mu090.sdf
+  waypoint_csv: waypoints/corridor_04_05_loop_waypoints.csv
+  origin_x: -2.5
+  origin_y: 4.5
+  controller:
+    min_linear_vel: 0.12
+    max_linear_vel: 0.55
+    min_angular_vel: 0.0
+    max_angular_vel: 0.75
+    lookahead_dist: 1.1
+    kp_heading: 1.6
+    drift_threshold: -1.0
+- run_id: test_c04_c05_high_fast
+  split: test
+  traction_regime: high
+  mu: 0.9
+  wheel_slip:
+    slip_compliance_longitudinal: 1.0
+    slip_compliance_lateral: 1.0
+  speed_profile: fast
+  world_file: worlds/orchard_mu090.sdf
+  waypoint_csv: waypoints/corridor_04_05_loop_waypoints.csv
+  origin_x: -2.5
+  origin_y: 4.5
+  controller:
+    min_linear_vel: 0.15
+    max_linear_vel: 0.8
+    min_angular_vel: 0.0
+    max_angular_vel: 0.95
+    lookahead_dist: 1.2
+    kp_heading: 1.8
+    drift_threshold: -1.0
+- run_id: test_c04_c05_med_slow
+  split: test
+  traction_regime: med
+  mu: 0.45
+  wheel_slip:
+    slip_compliance_longitudinal: 2.5
+    slip_compliance_lateral: 1.5
+  speed_profile: slow
+  world_file: worlds/orchard_mu045.sdf
+  waypoint_csv: waypoints/corridor_04_05_loop_waypoints.csv
+  origin_x: -2.5
+  origin_y: 4.5
+  controller:
+    min_linear_vel: 0.1
+    max_linear_vel: 0.3
+    min_angular_vel: 0.0
+    max_angular_vel: 0.5
+    lookahead_dist: 1.0
+    kp_heading: 1.4
+    drift_threshold: -1.0
+- run_id: test_c04_c05_med_med
+  split: test
+  traction_regime: med
+  mu: 0.45
+  wheel_slip:
+    slip_compliance_longitudinal: 2.5
+    slip_compliance_lateral: 1.5
+  speed_profile: med
+  world_file: worlds/orchard_mu045.sdf
+  waypoint_csv: waypoints/corridor_04_05_loop_waypoints.csv
+  origin_x: -2.5
+  origin_y: 4.5
+  controller:
+    min_linear_vel: 0.12
+    max_linear_vel: 0.55
+    min_angular_vel: 0.0
+    max_angular_vel: 0.75
+    lookahead_dist: 1.1
+    kp_heading: 1.6
+    drift_threshold: -1.0
+- run_id: test_c04_c05_med_fast
+  split: test
+  traction_regime: med
+  mu: 0.45
+  wheel_slip:
+    slip_compliance_longitudinal: 2.5
+    slip_compliance_lateral: 1.5
+  speed_profile: fast
+  world_file: worlds/orchard_mu045.sdf
+  waypoint_csv: waypoints/corridor_04_05_loop_waypoints.csv
+  origin_x: -2.5
+  origin_y: 4.5
+  controller:
+    min_linear_vel: 0.15
+    max_linear_vel: 0.8
+    min_angular_vel: 0.0
+    max_angular_vel: 0.95
+    lookahead_dist: 1.2
+    kp_heading: 1.8
+    drift_threshold: -1.0
+- run_id: test_c04_c05_low_slow
+  split: test
+  traction_regime: low
+  mu: 0.25
+  wheel_slip:
+    slip_compliance_longitudinal: 3.2
+    slip_compliance_lateral: 1.8
+  speed_profile: slow
+  world_file: worlds/orchard_mu025.sdf
+  waypoint_csv: waypoints/corridor_04_05_loop_waypoints.csv
+  origin_x: -2.5
+  origin_y: 4.5
+  controller:
+    min_linear_vel: 0.1
+    max_linear_vel: 0.3
+    min_angular_vel: 0.0
+    max_angular_vel: 0.5
+    lookahead_dist: 1.0
+    kp_heading: 1.4
+    drift_threshold: -1.0
+- run_id: test_c04_c05_low_med
+  split: test
+  traction_regime: low
+  mu: 0.25
+  wheel_slip:
+    slip_compliance_longitudinal: 3.2
+    slip_compliance_lateral: 1.8
+  speed_profile: med
+  world_file: worlds/orchard_mu025.sdf
+  waypoint_csv: waypoints/corridor_04_05_loop_waypoints.csv
+  origin_x: -2.5
+  origin_y: 4.5
+  controller:
+    min_linear_vel: 0.12
+    max_linear_vel: 0.55
+    min_angular_vel: 0.0
+    max_angular_vel: 0.75
+    lookahead_dist: 1.1
+    kp_heading: 1.6
+    drift_threshold: -1.0
+- run_id: test_c04_c05_low_fast
+  split: test
+  traction_regime: low
+  mu: 0.25
+  wheel_slip:
+    slip_compliance_longitudinal: 3.2
+    slip_compliance_lateral: 1.8
+  speed_profile: fast
+  world_file: worlds/orchard_mu025.sdf
+  waypoint_csv: waypoints/corridor_04_05_loop_waypoints.csv
+  origin_x: -2.5
+  origin_y: 4.5
+  controller:
+    min_linear_vel: 0.15
+    max_linear_vel: 0.8
+    min_angular_vel: 0.0
+    max_angular_vel: 0.95
+    lookahead_dist: 1.2
+    kp_heading: 1.8
+    drift_threshold: -1.0
+- run_id: test_c09_c10_high_slow
+  split: test
+  traction_regime: high
+  mu: 0.9
+  wheel_slip:
+    slip_compliance_longitudinal: 1.0
+    slip_compliance_lateral: 1.0
+  speed_profile: slow
+  world_file: worlds/orchard_mu090.sdf
+  waypoint_csv: waypoints/corridor_09_10_loop_waypoints.csv
+  origin_x: -7.5
+  origin_y: 19.5
+  controller:
+    min_linear_vel: 0.1
+    max_linear_vel: 0.3
+    min_angular_vel: 0.0
+    max_angular_vel: 0.5
+    lookahead_dist: 1.0
+    kp_heading: 1.4
+    drift_threshold: -1.0
+- run_id: test_c09_c10_high_med
+  split: test
+  traction_regime: high
+  mu: 0.9
+  wheel_slip:
+    slip_compliance_longitudinal: 1.0
+    slip_compliance_lateral: 1.0
+  speed_profile: med
+  world_file: worlds/orchard_mu090.sdf
+  waypoint_csv: waypoints/corridor_09_10_loop_waypoints.csv
+  origin_x: -7.5
+  origin_y: 19.5
+  controller:
+    min_linear_vel: 0.12
+    max_linear_vel: 0.55
+    min_angular_vel: 0.0
+    max_angular_vel: 0.75
+    lookahead_dist: 1.1
+    kp_heading: 1.6
+    drift_threshold: -1.0
+- run_id: test_c09_c10_high_fast
+  split: test
+  traction_regime: high
+  mu: 0.9
+  wheel_slip:
+    slip_compliance_longitudinal: 1.0
+    slip_compliance_lateral: 1.0
+  speed_profile: fast
+  world_file: worlds/orchard_mu090.sdf
+  waypoint_csv: waypoints/corridor_09_10_loop_waypoints.csv
+  origin_x: -7.5
+  origin_y: 19.5
+  controller:
+    min_linear_vel: 0.15
+    max_linear_vel: 0.8
+    min_angular_vel: 0.0
+    max_angular_vel: 0.95
+    lookahead_dist: 1.2
+    kp_heading: 1.8
+    drift_threshold: -1.0
+- run_id: test_c09_c10_med_slow
+  split: test
+  traction_regime: med
+  mu: 0.45
+  wheel_slip:
+    slip_compliance_longitudinal: 2.5
+    slip_compliance_lateral: 1.5
+  speed_profile: slow
+  world_file: worlds/orchard_mu045.sdf
+  waypoint_csv: waypoints/corridor_09_10_loop_waypoints.csv
+  origin_x: -7.5
+  origin_y: 19.5
+  controller:
+    min_linear_vel: 0.1
+    max_linear_vel: 0.3
+    min_angular_vel: 0.0
+    max_angular_vel: 0.5
+    lookahead_dist: 1.0
+    kp_heading: 1.4
+    drift_threshold: -1.0
+- run_id: test_c09_c10_med_med
+  split: test
+  traction_regime: med
+  mu: 0.45
+  wheel_slip:
+    slip_compliance_longitudinal: 2.5
+    slip_compliance_lateral: 1.5
+  speed_profile: med
+  world_file: worlds/orchard_mu045.sdf
+  waypoint_csv: waypoints/corridor_09_10_loop_waypoints.csv
+  origin_x: -7.5
+  origin_y: 19.5
+  controller:
+    min_linear_vel: 0.12
+    max_linear_vel: 0.55
+    min_angular_vel: 0.0
+    max_angular_vel: 0.75
+    lookahead_dist: 1.1
+    kp_heading: 1.6
+    drift_threshold: -1.0
+- run_id: test_c09_c10_med_fast
+  split: test
+  traction_regime: med
+  mu: 0.45
+  wheel_slip:
+    slip_compliance_longitudinal: 2.5
+    slip_compliance_lateral: 1.5
+  speed_profile: fast
+  world_file: worlds/orchard_mu045.sdf
+  waypoint_csv: waypoints/corridor_09_10_loop_waypoints.csv
+  origin_x: -7.5
+  origin_y: 19.5
+  controller:
+    min_linear_vel: 0.15
+    max_linear_vel: 0.8
+    min_angular_vel: 0.0
+    max_angular_vel: 0.95
+    lookahead_dist: 1.2
+    kp_heading: 1.8
+    drift_threshold: -1.0
+- run_id: test_c09_c10_low_slow
+  split: test
+  traction_regime: low
+  mu: 0.25
+  wheel_slip:
+    slip_compliance_longitudinal: 3.2
+    slip_compliance_lateral: 1.8
+  speed_profile: slow
+  world_file: worlds/orchard_mu025.sdf
+  waypoint_csv: waypoints/corridor_09_10_loop_waypoints.csv
+  origin_x: -7.5
+  origin_y: 19.5
+  controller:
+    min_linear_vel: 0.1
+    max_linear_vel: 0.3
+    min_angular_vel: 0.0
+    max_angular_vel: 0.5
+    lookahead_dist: 1.0
+    kp_heading: 1.4
+    drift_threshold: -1.0
+- run_id: test_c09_c10_low_med
+  split: test
+  traction_regime: low
+  mu: 0.25
+  wheel_slip:
+    slip_compliance_longitudinal: 3.2
+    slip_compliance_lateral: 1.8
+  speed_profile: med
+  world_file: worlds/orchard_mu025.sdf
+  waypoint_csv: waypoints/corridor_09_10_loop_waypoints.csv
+  origin_x: -7.5
+  origin_y: 19.5
+  controller:
+    min_linear_vel: 0.12
+    max_linear_vel: 0.55
+    min_angular_vel: 0.0
+    max_angular_vel: 0.75
+    lookahead_dist: 1.1
+    kp_heading: 1.6
+    drift_threshold: -1.0
+- run_id: test_c09_c10_low_fast
+  split: test
+  traction_regime: low
+  mu: 0.25
+  wheel_slip:
+    slip_compliance_longitudinal: 3.2
+    slip_compliance_lateral: 1.8
+  speed_profile: fast
+  world_file: worlds/orchard_mu025.sdf
+  waypoint_csv: waypoints/corridor_09_10_loop_waypoints.csv
+  origin_x: -7.5
+  origin_y: 19.5
+  controller:
+    min_linear_vel: 0.15
+    max_linear_vel: 0.8
+    min_angular_vel: 0.0
+    max_angular_vel: 0.95
+    lookahead_dist: 1.2
+    kp_heading: 1.8
+    drift_threshold: -1.0
